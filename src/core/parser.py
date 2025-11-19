@@ -1,5 +1,5 @@
 import csv
-import io
+import os
 from typing import Dict, List, Optional
 
 from pydantic import ValidationError
@@ -10,40 +10,29 @@ from src.dao.repository import ProductRepository
 from src.dto.schemas import ProductCreate
 
 
-BATCH_SIZE = 500
+BATCH_SIZE = 100
 REQUIRED_COLUMNS = {"name", "sku"}
 
 
-def validate_csv_structure(file_content: str) -> tuple[bool, str]:
+def validate_csv_structure(reader: csv.DictReader) -> tuple[bool, str]:
     """Validate CSV file structure."""
-    try:
-        if not file_content or not file_content.strip():
-            return False, "File is empty"
+    headers = reader.fieldnames
 
-        file_like = io.StringIO(file_content)
-        reader = csv.DictReader(file_like)
+    if headers is None:
+        return False, "No headers found in CSV file"
 
-        headers = reader.fieldnames
+    if not REQUIRED_COLUMNS.issubset(set(headers)):
+        missing = REQUIRED_COLUMNS - set(headers)
+        return False, f"Missing required columns: {', '.join(sorted(missing))}"
 
-        if not headers:
-            return False, "No headers found in CSV file"
-
-        if not REQUIRED_COLUMNS.issubset(set(headers)):
-            missing = REQUIRED_COLUMNS - set(headers)
-            return False, f"Missing required columns: {', '.join(missing)}"
-
-        return True, ""
-    except Exception as exc:  # noqa: BLE001
-        return False, f"Error validating CSV structure: {exc}"
+    return True, ""
 
 
 def _row_has_values(row: Dict[str, Optional[str]]) -> bool:
     return any((value or "").strip() for value in row.values())
 
 
-def _count_rows(csv_text: str) -> int:
-    file_like = io.StringIO(csv_text)
-    reader = csv.DictReader(file_like)
+def _count_rows(reader: csv.DictReader) -> int:
     return sum(1 for row in reader if _row_has_values(row))
 
 
@@ -72,28 +61,30 @@ def _dedupe_products_by_sku(items: List[ProductCreate]) -> List[ProductCreate]:
     return list(deduped.values())
 
 
-async def process_products_csv(job_id: str, file_bytes: bytes) -> None:
+async def process_products_csv(job_id: str, file_path: str) -> None:
     job_cache.update(job_id, status="processing", message="Validating CSV")
 
     try:
-        text_content = file_bytes.decode("utf-8-sig")
+        with open(file_path, "r", encoding="utf-8-sig", newline="") as file_obj:
+            reader = csv.DictReader(file_obj)
+            is_valid, validation_error = validate_csv_structure(reader)
+            if not is_valid:
+                job_cache.update(job_id, status="failed", message=validation_error or "Invalid CSV structure.")
+                return
+
+            total_rows = _count_rows(reader)
     except UnicodeDecodeError:
         job_cache.update(job_id, status="failed", message="Unable to decode file. Use UTF-8 encoding.")
         return
-
-    is_valid, validation_error = validate_csv_structure(text_content)
-    if not is_valid:
-        job_cache.update(job_id, status="failed", message=validation_error or "Invalid CSV structure.")
+    except Exception as exc:  # noqa: BLE001
+        job_cache.update(job_id, status="failed", message=f"Error reading file: {exc}")
         return
 
-    total_rows = _count_rows(text_content)
     job_cache.update(job_id, total_rows=total_rows)
 
     if total_rows == 0:
         job_cache.update(job_id, status="completed", message="No rows to process.")
         return
-
-    reader = csv.DictReader(io.StringIO(text_content))
 
     batch: List[ProductCreate] = []
     processed_rows = 0
@@ -103,30 +94,46 @@ async def process_products_csv(job_id: str, file_bytes: bytes) -> None:
         async with async_session_maker() as session:
             repo = ProductRepository(session)
 
-            for row_index, row in enumerate(reader, start=1):
-                if not _row_has_values(row):
-                    continue
+            with open(file_path, "r", encoding="utf-8-sig", newline="") as file_obj:
+                reader = csv.DictReader(file_obj)
+                _ = reader.fieldnames  # Ensure headers are consumed
 
-                try:
-                    product = _map_row_to_product(row, row_index)
-                except (ValueError, ValidationError) as row_error:
-                    error_rows += 1
-                    job_cache.update(
-                        job_id,
-                        error_rows=error_rows,
-                        processed_rows=processed_rows,
-                        message=f"Row {row_index}: {row_error}",
-                    )
-                    continue
+                for row_index, row in enumerate(reader, start=1):
+                    if not _row_has_values(row):
+                        continue
 
-                batch.append(product)
+                    try:
+                        product = _map_row_to_product(row, row_index)
+                    except (ValueError, ValidationError) as row_error:
+                        error_rows += 1
+                        job_cache.update(
+                            job_id,
+                            error_rows=error_rows,
+                            processed_rows=processed_rows,
+                            message=f"Row {row_index}: {row_error}",
+                        )
+                        continue
 
-                if len(batch) >= BATCH_SIZE:
+                    batch.append(product)
+
+                    if len(batch) >= BATCH_SIZE:
+                        batch_count = len(batch)
+                        deduped_batch = _dedupe_products_by_sku(batch)
+                        await repo.bulk_upsert(deduped_batch)
+                        processed_rows += batch_count
+                        batch.clear()
+                        job_cache.update(
+                            job_id,
+                            processed_rows=processed_rows,
+                            error_rows=error_rows,
+                            message="Processing batches",
+                        )
+
+                if batch:
                     batch_count = len(batch)
                     deduped_batch = _dedupe_products_by_sku(batch)
                     await repo.bulk_upsert(deduped_batch)
                     processed_rows += batch_count
-                    batch.clear()
                     job_cache.update(
                         job_id,
                         processed_rows=processed_rows,
@@ -134,21 +141,17 @@ async def process_products_csv(job_id: str, file_bytes: bytes) -> None:
                         message="Processing batches",
                     )
 
-            if batch:
-                batch_count = len(batch)
-                deduped_batch = _dedupe_products_by_sku(batch)
-                await repo.bulk_upsert(deduped_batch)
-                processed_rows += batch_count
-                job_cache.update(
-                    job_id,
-                    processed_rows=processed_rows,
-                    error_rows=error_rows,
-                    message="Processing batches",
-                )
-
+    except UnicodeDecodeError:
+        job_cache.update(job_id, status="failed", message="Unable to decode file. Use UTF-8 encoding.")
+        return
     except Exception as exc:  # noqa: BLE001
         job_cache.update(job_id, status="failed", message=f"Import failed: {exc}")
         return
+    finally:
+        try:
+            os.remove(file_path)
+        except FileNotFoundError:
+            pass
 
     job_cache.update(
         job_id,

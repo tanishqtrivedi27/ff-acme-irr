@@ -1,12 +1,14 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
 from starlette.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 
 from src.api.upload import router as upload_router
 from src.api.routes import router as product_router
-from src.core.session import create_tables, close_engine
+from src.core.session import async_session_maker, close_engine, create_tables
+from sqlalchemy import text
 
 
 @asynccontextmanager
@@ -35,9 +37,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/")
-async def root():
-    return {"message": "Hello World"}
+@app.get("/", include_in_schema=False)
+async def root() -> RedirectResponse:
+    return RedirectResponse(url="/static/index.html")
+
+
+@app.get("/health", tags=["health"])
+async def health() -> dict[str, str]:
+    try:
+        async with async_session_maker() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+
+    return {"status": "ok"}
 
 # Include routers
 app.include_router(upload_router)

@@ -1,3 +1,5 @@
+import os
+import tempfile
 import uuid
 from typing import Dict
 
@@ -17,14 +19,34 @@ async def import_products(
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV files are allowed")
 
-    file_bytes = await file.read()
-    if not file_bytes:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
-
     job_id = str(uuid.uuid4())
     job_cache.init(job_id)
 
-    background_tasks.add_task(process_products_csv, job_id, file_bytes)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as temp_file:
+            temp_path = temp_file.name
+            total_written = 0
+
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+
+                temp_file.write(chunk)
+                total_written += len(chunk)
+
+        if total_written == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
+
+        background_tasks.add_task(process_products_csv, job_id, temp_path)
+    except Exception:
+        if temp_path:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        raise
 
     return {
         "job_id": job_id,

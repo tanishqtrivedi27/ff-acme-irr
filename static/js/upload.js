@@ -122,7 +122,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         pollStatus(jobId);
-        pollingInterval = setInterval(() => pollStatus(jobId), 2000);
+        pollingInterval = setInterval(() => pollStatus(jobId), 500);
     }
 
     async function pollStatus(jobId) {

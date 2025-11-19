@@ -13,7 +13,7 @@ from src.dto.schemas import ProductCreate, ProductUpdate, ProductSearchQuery
 class ProductRepository:
     """Repository for Product CRUD + filtering + full-text search."""
 
-    DEFAULT_PAGE_SIZE = 20
+    DEFAULT_PAGE_SIZE = 50
     ALLOWED_UPDATE_FIELDS = {"name", "sku", "description", "is_active"}
 
     def __init__(self, session: AsyncSession):
