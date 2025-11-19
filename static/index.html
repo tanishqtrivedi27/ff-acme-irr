@@ -11,6 +11,17 @@
             margin: 0 auto;
             padding: 20px;
         }
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        header nav a {
+            margin-left: 12px;
+            text-decoration: none;
+            color: #1976d2;
+        }
         .upload-container {
             border: 2px dashed #ccc;
             border-radius: 5px;
@@ -50,12 +61,38 @@
             color: #d32f2f;
             margin-top: 10px;
         }
+        .details {
+            font-size: 0.95rem;
+            color: #444;
+            margin-top: 8px;
+        }
+        .actions {
+            margin-top: 30px;
+        }
+        button.primary {
+            background-color: #1976d2;
+            color: #fff;
+            border: none;
+            padding: 10px 18px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button.primary:hover {
+            background-color: #115293;
+        }
     </style>
 </head>
 <body>
-    <h1>Acme Product Import</h1>
-    <p>Upload a CSV file containing product information.</p>
-    
+    <header>
+        <div>
+            <h1>Acme Product Import</h1>
+            <p>Upload a CSV file containing product information.</p>
+        </div>
+        <nav>
+            <a href="/static/products.html">Manage Products</a>
+        </nav>
+    </header>
+
     <div id="upload-container" class="upload-container">
         <p>Drag and drop your CSV file here, or click to select</p>
         <input type="file" id="file-input" accept=".csv" style="display: none;">
@@ -67,125 +104,13 @@
         </div>
         <div id="status" class="status">Uploading: 0%</div>
         <div id="error" class="error"></div>
+        <div id="details" class="details"></div>
     </div>
 
-    <script>
-        const uploadContainer = document.getElementById('upload-container');
-        const fileInput = document.getElementById('file-input');
-        const progressContainer = document.getElementById('progress-container');
-        const progressBar = document.getElementById('progress');
-        const statusText = document.getElementById('status');
-        const errorText = document.getElementById('error');
+    <div class="actions">
+        <button class="primary" onclick="location.reload()">Reset</button>
+    </div>
 
-        // Handle click on upload container
-        uploadContainer.addEventListener('click', () => {
-            fileInput.click();
-        });
-
-        // Handle drag and drop
-        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-            uploadContainer.addEventListener(eventName, preventDefaults, false);
-            document.body.addEventListener(eventName, preventDefaults, false);
-        });
-
-        ['dragenter', 'dragover'].forEach(eventName => {
-            uploadContainer.addEventListener(eventName, highlight, false);
-        });
-
-        ['dragleave', 'drop'].forEach(eventName => {
-            uploadContainer.addEventListener(eventName, unhighlight, false);
-        });
-
-        // Handle dropped files
-        uploadContainer.addEventListener('drop', handleDrop, false);
-        fileInput.addEventListener('change', handleFiles, false);
-
-        function preventDefaults(e) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-
-        function highlight() {
-            uploadContainer.style.borderColor = '#4CAF50';
-            uploadContainer.style.backgroundColor = '#e8f5e9';
-        }
-
-        function unhighlight() {
-            uploadContainer.style.borderColor = '#ccc';
-            uploadContainer.style.backgroundColor = '';
-        }
-
-        function handleDrop(e) {
-            const dt = e.dataTransfer;
-            const files = dt.files;
-            handleFiles({ target: { files } });
-        }
-
-        function handleFiles(e) {
-            const files = e.target.files;
-            if (files.length > 0) {
-                uploadFile(files[0]);
-            }
-        }
-
-        async function uploadFile(file) {
-            if (!file.name.endsWith('.csv')) {
-                showError('Please upload a CSV file');
-                return;
-            }
-
-            const formData = new FormData();
-            formData.append('file', file);
-
-            // Show progress
-            progressContainer.style.display = 'block';
-            errorText.textContent = '';
-            updateProgress(0, 'Starting upload...');
-
-            try {
-                const xhr = new XMLHttpRequest();
-                
-                xhr.upload.onprogress = (event) => {
-                    if (event.lengthComputable) {
-                        const percentComplete = Math.round((event.loaded / event.total) * 100);
-                        updateProgress(percentComplete, `Uploading: ${percentComplete}%`);
-                    }
-                };
-
-                xhr.onload = () => {
-                    if (xhr.status === 202) {
-                        updateProgress(100, 'Processing file...');
-                        // Here you could add WebSocket or polling to track processing status
-                        setTimeout(() => {
-                            updateProgress(100, 'Import completed successfully!');
-                        }, 1000);
-                    } else {
-                        const error = JSON.parse(xhr.responseText).detail || 'Error uploading file';
-                        showError(error);
-                    }
-                };
-
-                xhr.onerror = () => {
-                    showError('Error uploading file. Please try again.');
-                };
-
-                xhr.open('POST', '/api/v1/import/csv', true);
-                xhr.send(formData);
-            } catch (error) {
-                showError('An error occurred while uploading the file');
-                console.error('Upload error:', error);
-            }
-        }
-
-        function updateProgress(percent, message) {
-            progressBar.style.width = `${percent}%`;
-            statusText.textContent = message;
-        }
-
-        function showError(message) {
-            errorText.textContent = message;
-            progressContainer.style.display = 'none';
-        }
-    </script>
+    <script src="./js/upload.js"></script>
 </body>
 </html>
