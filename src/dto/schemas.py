@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, ConfigDict, AfterValidator
-from typing import Optional, Annotated
+from typing import Optional, Annotated, List
 import uuid
 
 
@@ -14,17 +14,27 @@ class ProductBase(BaseModel):
         str_strip_whitespace=True
     )
 
-
 class ProductCreate(ProductBase):
     pass
 
-
 class ProductUpdate(ProductBase):
-    name: Optional[str] = Field(None, max_length=255)
-    sku: Annotated[Optional[str], AfterValidator(lambda x: x.lower() if x else x)] = Field(..., max_length=255)
-    description: Optional[str] = None
-    is_active: Optional[bool] = None
-
+    pass
 
 class ProductInDB(ProductBase):
     id: uuid.UUID
+
+class ProductSearchQuery(BaseModel):
+    name: Optional[str] = None
+    sku: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+class ProductListResponse(BaseModel):
+    products: List[ProductInDB]
+    total: int
+    total_pages: int
+    current_page: int
+    next_page: Optional[int]
+    prev_page: Optional[int]
+
+    model_config = ConfigDict(from_attributes=True)

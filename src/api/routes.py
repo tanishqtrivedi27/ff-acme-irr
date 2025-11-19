@@ -1,53 +1,29 @@
-import csv
-import io
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+from typing import List, Optional
+import uuid
+
+from starlette.responses import JSONResponse
+from starlette.status import HTTP_204_NO_CONTENT, HTTP_201_CREATED
 
 from src.core.session import get_async_session
-from src.models.product import Product
+from src.core.parser import parse_csv_chunk, validate_csv_structure
+from src.dao.repository import ProductRepository
+from src.dto.schemas import ProductCreate, ProductUpdate, ProductInDB, ProductSearchQuery, ProductListResponse
 
-router = APIRouter()
+router = APIRouter(prefix="/api/v1", tags=["products"])
 
-def process_csv_chunk(chunk: str, db: Session):
-    # Convert string chunk to file-like object
-    file_like = io.StringIO(chunk)
-    reader = csv.DictReader(file_like)
-    
-    products = []
-    for row in reader:
-        # Create product from CSV row
-        product_data = {
-            "name": row["name"],
-            "sku": row["sku"].lower(),  # Ensure case-insensitive SKU
-            "description": row.get("description", ""),
-            "is_active": True  # Default to active
-        }
-        products.append(product_data)
-    
-    # Batch upsert products
-    if products:
-        for product_data in products:
-            # Check if product with this SKU exists
-            existing_product = db.query(Product).filter(
-                Product.sku.ilike(product_data["sku"])
-            ).first()
-            
-            if existing_product:
-                # Update existing product
-                for key, value in product_data.items():
-                    setattr(existing_product, key, value)
-            else:
-                # Create new product
-                db_product = Product(**product_data)
-                db.add(db_product)
-        
-        db.commit()
+
+def get_product_repo(session: AsyncSession = Depends(get_async_session)) -> ProductRepository:
+    """Dependency that creates a ProductRepository instance."""
+    return ProductRepository(session)
 
 @router.post("/import/csv", status_code=status.HTTP_202_ACCEPTED)
 async def import_products(
     file: UploadFile,
-    session: AsyncSession = Depends(get_async_session)
+    product_repo: ProductRepository = Depends(get_product_repo)
 ):
+    """Import products from a CSV file."""
     if not file.filename.endswith('.csv'):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -55,34 +31,113 @@ async def import_products(
         )
     
     try:
-        # Read file in chunks for memory efficiency
-        chunk_size = 1024 * 1024  # 1MB chunks
-        chunk = ""
+        # Read and validate the file
+        content = await file.read()
+        is_valid, error = validate_csv_structure(content.decode('utf-8'))
+        if not is_valid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid CSV file: {error}"
+            )
         
-        while True:
-            data = await file.read(chunk_size)
-            if not data:
-                break
-                
-            # Decode bytes to string and process
-            chunk += data.decode('utf-8')
-            # Process complete lines
-            lines = chunk.split('\n')
-            chunk = lines.pop()  # Keep last incomplete line for next chunk
-            
-            if lines:
-                # Join complete lines and process
-                process_csv_chunk('\n'.join(lines), db)
+        # Parse and import products
+        products_data = parse_csv_chunk(content.decode('utf-8'))
+        if not products_data:
+            return {"message": "No valid products found in the file"}
         
-        # Process any remaining data
-        if chunk:
-            process_csv_chunk(chunk, db)
-            
-        return {"message": "File is being processed"}
+        # Use repository to handle the import
+        count = await product_repo.bulk_upsert(products_data)
         
+        return {
+            "message": "File processed successfully",
+            "total_records": count
+        }
+        
+    except HTTPException:
+        raise
     except Exception as e:
-        db.rollback()
+        await product_repo.session.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error processing file: {str(e)}"
         )
+
+@router.get("/products", response_model=ProductListResponse)
+async def list_products(
+        name: Optional[str] = None,
+        sku: Optional[str] = None,
+        description: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        page: int = Query(1, ge=1),
+        repo: ProductRepository = Depends(get_product_repo)
+):
+    query = ProductSearchQuery(
+        name=name,
+        sku=sku,
+        description=description,
+        is_active=is_active,
+    )
+
+    resp = await repo.search(query, page)
+    return resp
+
+# -----------------------------------------------------------------------------
+# GET /products/{id}  → Retrieve by ID
+# -----------------------------------------------------------------------------
+@router.get("/products/{product_id}", response_model=ProductInDB)
+async def get_product(
+        product_id: uuid.UUID,
+        repo: ProductRepository = Depends(get_product_repo)
+):
+    product = await repo.get_by_id(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return product
+
+# -----------------------------------------------------------------------------
+# POST /products  → Create
+# -----------------------------------------------------------------------------
+@router.post("/products", response_model=ProductInDB, status_code=HTTP_201_CREATED)
+async def create_product(
+        data: ProductCreate,
+        repo: ProductRepository = Depends(get_product_repo)
+):
+    product = await repo.create(data)
+    if not product:
+        raise HTTPException(
+            status_code=400,
+            detail="Product with same SKU already exists."
+        )
+    return product
+
+
+# -----------------------------------------------------------------------------
+# PUT /products/{id}  → Full Update
+# -----------------------------------------------------------------------------
+@router.put("/products/{product_id}", response_model=ProductInDB, status_code=HTTP_201_CREATED)
+async def update_product(
+        product_id: uuid.UUID,
+        data: ProductUpdate,
+        repo: ProductRepository = Depends(get_product_repo)
+):
+    updated = await repo.update(product_id, data)
+    if not updated:
+        raise HTTPException(
+            status_code=400,
+            detail="Failed to update product. Possible SKU conflict."
+        )
+    return updated
+
+
+# -----------------------------------------------------------------------------
+# DELETE /products/{id}
+# -----------------------------------------------------------------------------
+@router.delete("/products/{product_id}", status_code=HTTP_204_NO_CONTENT)
+async def delete_product(
+        product_id: uuid.UUID,
+        repo: ProductRepository = Depends(get_product_repo)
+):
+    deleted = await repo.soft_delete(product_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return None

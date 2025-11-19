@@ -1,9 +1,10 @@
 from typing import List, Optional
-from datetime import datetime
-from sqlalchemy.ext.asyncio import AsyncSession
+from uuid import UUID
+
 from sqlalchemy import select, and_, func
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.dao.model import Product
 from src.dto.schemas import ProductCreate, ProductUpdate, ProductSearchQuery
@@ -73,7 +74,7 @@ class ProductRepository:
     # ---------------------------------------------------------
     # UPDATE / DELETE
     # ---------------------------------------------------------
-    async def update(self, product_id: str, update_data: ProductUpdate) -> Optional[Product]:
+    async def update(self, product_id: UUID, update_data: ProductUpdate) -> Optional[Product]:
         product = await self.get_by_id(product_id)
         if not product:
             return None
@@ -92,7 +93,7 @@ class ProductRepository:
         await self.session.refresh(product)
         return product
 
-    async def soft_delete(self, product_id: str) -> bool:
+    async def soft_delete(self, product_id: UUID) -> bool:
         product = await self.get_by_id(product_id)
         if not product:
             return False
@@ -131,7 +132,7 @@ class ProductRepository:
     # ---------------------------------------------------------
     # GETTERS
     # ---------------------------------------------------------
-    async def get_by_id(self, product_id: str) -> Optional[Product]:
+    async def get_by_id(self, product_id: UUID) -> Optional[Product]:
         stmt = select(Product).where(and_(Product.id == product_id, Product.is_deleted == False))
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
