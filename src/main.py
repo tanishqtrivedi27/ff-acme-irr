@@ -4,12 +4,13 @@ from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 
-from src.api.routes import router
+from src.api.upload import router as upload_router
+from src.api.routes import router as product_router
 from src.core.session import create_tables, close_engine
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI):
     # Startup
     print("Starting up...")
     await create_tables()  # Create tables on startup
@@ -39,7 +40,8 @@ async def root():
     return {"message": "Hello World"}
 
 # Include routers
-app.include_router(router)
+app.include_router(upload_router)
+app.include_router(product_router)
 
 # Serve static files
 app.mount("/static", StaticFiles(directory="static"), name="static")

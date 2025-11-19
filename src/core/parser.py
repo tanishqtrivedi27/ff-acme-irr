@@ -1,28 +1,33 @@
 import csv
 import io
-from typing import Dict, List, BinaryIO
+from typing import Dict, List
 
-
-def parse_csv_chunk(chunk: str) -> List[Dict]:
-    """Parse a chunk of CSV data into a list of product dictionaries.
+def validate_csv_structure(file_content: str) -> tuple[bool, str]:
+    """Validate CSV file structure.
     
     Args:
-        chunk: String containing CSV data
+        file_content: CSV file content as string
         
     Returns:
-        List of dictionaries containing product data
+        Tuple of (is_valid, error_message)
     """
-    file_like = io.StringIO(chunk)
-    reader = csv.DictReader(file_like)
-    
-    products = []
-    for row in reader:
-        product_data = {
-            "name": row["name"],
-            "sku": row["sku"].lower(),  # Ensure case-insensitive SKU
-            "description": row.get("description", ""),
-            "is_active": True  # Default to active
-        }
-        products.append(product_data)
-    
-    return products
+    try:
+        if not file_content or not file_content.strip():
+            return False, "File is empty"
+        
+        file_like = io.StringIO(file_content)
+        reader = csv.DictReader(file_like)
+        
+        required_columns = {'name', 'sku'}
+        headers = reader.fieldnames
+        
+        if not headers:
+            return False, "No headers found in CSV file"
+        
+        if not required_columns.issubset(set(headers)):
+            missing = required_columns - set(headers)
+            return False, f"Missing required columns: {', '.join(missing)}"
+        
+        return True, ""
+    except Exception as e:
+        return False, f"Error validating CSV structure: {str(e)}"

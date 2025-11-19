@@ -1,7 +1,7 @@
 from typing import List, Optional
 from uuid import UUID
 
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, and_, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,6 +104,24 @@ class ProductRepository:
         await self.session.commit()
         return True
 
+    async def bulk_delete(self) -> int:
+        """Soft-delete multiple products by ID."""
+
+        stmt = (
+            update(Product)
+            .where(Product.is_deleted == False)
+            .values(
+                is_deleted=True,
+                is_active=False
+            )
+            .returning(Product.id)
+        )
+
+        result = await self.session.execute(stmt)
+        deleted_ids = result.scalars().all()
+        await self.session.commit()
+
+        return len(deleted_ids)
     # ---------------------------------------------------------
     # UPSERT FOR FILE UPLOAD
     # ---------------------------------------------------------
