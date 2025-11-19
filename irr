@@ -1,0 +1,18 @@
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: acme-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-acme_products}
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8000
+      - RELOAD=True
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
