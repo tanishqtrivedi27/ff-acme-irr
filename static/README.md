@@ -1,0 +1,19 @@
+To run database locally:
+```shell
+docker compose up
+```
+
+To run webapp locally:
+```shell
+docker build -t acme .
+docker run -p 80:80 acme
+```
+
+Go to http://0.0.0.0/ to access the app
+
+Tech stack used:
+- FastAPI, Postgres, SQLAlchemy, FastAPI Background Workers for processing CSV file
+- Docker, Docker Compose for containerization
+
+
+Deployed at https://acme-ff-backend.onrender.com
