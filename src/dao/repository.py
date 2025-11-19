@@ -1,152 +1,188 @@
-from typing import List, Dict, Optional, Any, Union
+from typing import List, Optional
+from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
-from sqlalchemy.orm import selectinload
-from sqlalchemy.sql.expression import func
+from sqlalchemy import select, and_, func
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.dao.model import Product
-from src.dto.product import ProductCreate, ProductUpdate, ProductInDB
+from src.dto.schemas import ProductCreate, ProductUpdate, ProductSearchQuery
+
 
 class ProductRepository:
-    """Repository for handling database operations for Products."""
+    """Repository for Product CRUD + filtering + full-text search."""
+
+    DEFAULT_PAGE_SIZE = 20
+    ALLOWED_UPDATE_FIELDS = {"name", "sku", "description", "is_active"}
 
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_sku(self, sku: str) -> Optional[Product]:
-        """Get a product by its SKU.
-        
-        Args:
-            sku: The SKU to search for (will be converted to lowercase)
-            
-        Returns:
-            The product if found, None otherwise
-        """
-        sku = sku.lower() if sku else sku
-        stmt = select(Product).where(Product.sku == sku)
-        result = await self.session.execute(stmt)
-        return result.scalars().first()
-        
-    async def get_by_skus(self, skus: List[str]) -> List[Product]:
-        """Get multiple products by their SKUs.
-        
-        Args:
-            skus: List of SKUs to search for (will be converted to lowercase)
-            
-        Returns:
-            List of products found
-        """
-        if not skus:
-            return []
-            
-        skus = [sku.lower() for sku in skus if sku]
-        stmt = select(Product).where(Product.sku.in_(skus))
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+    # ---------------------------------------------------------
+    # PAGINATION HELPER
+    # ---------------------------------------------------------
+    async def _paginate(self, stmt, page: int = 1):
+        if page < 1:
+            page = 1
 
-    async def create(self, product_data: Union[Dict[str, Any], ProductCreate]) -> Product:
-        """Create a new product.
-        
-        Args:
-            product_data: Dictionary or ProductCreate instance with product data
-            
-        Returns:
-            The created product
-        """
-        if isinstance(product_data, dict):
-            product_data = ProductCreate(**product_data)
-            
-        db_product = Product(
-            name=product_data.name,
-            sku=product_data.sku,
-            description=product_data.description,
-            is_active=product_data.is_active
+        # Count total rows
+        total_query = await self.session.execute(select(func.count()).select_from(stmt.subquery()))
+        total = total_query.scalar() or 0
+
+        page_size = self.DEFAULT_PAGE_SIZE
+        total_pages = max(1, (total + page_size - 1) // page_size)
+
+        stmt = stmt.offset((page - 1) * page_size).limit(page_size)
+        result = await self.session.execute(stmt)
+
+        return {
+            "products": result.scalars().all(),
+            "total": total,
+            "total_pages": total_pages,
+            "current_page": page,
+            "next_page": page + 1 if page < total_pages else None,
+            "prev_page": page - 1 if page > 1 else None,
+        }
+
+    # ---------------------------------------------------------
+    # CREATE
+    # ---------------------------------------------------------
+    async def create(self, data: ProductCreate) -> Optional[Product]:
+        stmt = (
+            pg_insert(Product)
+            .values(**data.model_dump())
+            .on_conflict_do_nothing(index_elements=["sku"])
+            .returning(Product)
         )
-        self.session.add(db_product)
-        await self.session.commit()
-        await self.session.refresh(db_product)
-        return db_product
 
-    async def update(
-        self, 
-        db_product: Product, 
-        update_data: Union[Dict[str, Any], ProductUpdate]
-    ) -> Product:
-        """Update an existing product.
-        
-        Args:
-            db_product: The product to update
-            update_data: Dictionary or ProductUpdate instance with update data
-            
-        Returns:
-            The updated product
-        """
-        if isinstance(update_data, dict):
-            update_data = ProductUpdate(**update_data)
-            
-        update_dict = update_data.model_dump(exclude_unset=True)
-        
+        try:
+            result = await self.session.execute(stmt)
+            product = result.scalar_one_or_none()
+
+            if not product:
+                await self.session.rollback()
+                return None
+
+            await self.session.commit()
+            return product
+
+        except IntegrityError:
+            await self.session.rollback()
+            return None
+
+    # ---------------------------------------------------------
+    # UPDATE / DELETE
+    # ---------------------------------------------------------
+    async def update(self, product_id: str, update_data: ProductUpdate) -> Optional[Product]:
+        product = await self.get_by_id(product_id)
+        if not product:
+            return None
+
+        update_dict = update_data.model_dump()
+
         for key, value in update_dict.items():
-            setattr(db_product, key, value)
-            
-        self.session.add(db_product)
+            setattr(product, key, value)
+
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            return None
+
+        await self.session.refresh(product)
+        return product
+
+    async def soft_delete(self, product_id: str) -> bool:
+        product = await self.get_by_id(product_id)
+        if not product:
+            return False
+
+        product.is_deleted = True
+        product.is_active = False
+
         await self.session.commit()
-        await self.session.refresh(db_product)
-        return db_product
+        return True
 
-    async def bulk_upsert(self, products_data: List[Union[Dict, ProductCreate]]) -> int:
-        """Bulk upsert products.
-        
-        Args:
-            products_data: List of product data to upsert (can be dicts or ProductCreate instances)
-            
-        Returns:
-            Number of affected rows
-        """
-        if not products_data:
+    # ---------------------------------------------------------
+    # UPSERT FOR FILE UPLOAD
+    # ---------------------------------------------------------
+    async def bulk_upsert(self, items: List[ProductCreate]) -> int:
+        if not items:
             return 0
-            
-        # Convert all SKUs to lowercase and create a mapping
-        products_map = {}
-        for item in products_data:
-            if isinstance(item, dict):
-                sku = item.get('sku', '').lower()
-                if sku:  # Only process items with valid SKUs
-                    products_map[sku] = item
-            elif hasattr(item, 'sku') and item.sku:
-                products_map[item.sku.lower()] = item
-        
-        if not products_map:
-            return 0
-            
-        # Get existing products in a single query
-        existing_products = await self.get_by_skus(list(products_map.keys()))
-        existing_skus = {p.sku.lower(): p for p in existing_products}
-        
-        # Process updates and creates
-        created = updated = 0
-        for sku, product_data in products_map.items():
-            if sku in existing_skus:
-                await self.update(existing_skus[sku], product_data)
-                updated += 1
-            else:
-                await self.create(product_data)
-                created += 1
-        
+
+        rows = [item.model_dump() for item in items]
+
+        base_stmt = pg_insert(Product).values(rows)
+
+        stmt = base_stmt.on_conflict_do_update(
+            index_elements=["sku"],
+            set_={
+                "name": base_stmt.excluded.name,
+                "description": base_stmt.excluded.description,
+                "is_active": base_stmt.excluded.is_active,
+            },
+        )
+
+        await self.session.execute(stmt)
         await self.session.commit()
-        return created + updated
 
-    async def get_all_active(self) -> List[Product]:
-        """Get all active products."""
-        stmt = select(Product).where(Product.is_active == True).order_by(Product.sku)
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        return len(items)
 
-    async def get_by_ids(self, product_ids: List[int]) -> List[Product]:
-        """Get multiple products by their IDs."""
-        if not product_ids:
-            return []
-            
-        stmt = select(Product).where(Product.id.in_(product_ids))
+    # ---------------------------------------------------------
+    # GETTERS
+    # ---------------------------------------------------------
+    async def get_by_id(self, product_id: str) -> Optional[Product]:
+        stmt = select(Product).where(and_(Product.id == product_id, Product.is_deleted == False))
         result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        return result.scalar_one_or_none()
+
+    # ---------------------------------------------------------
+    # SEARCH + FILTER + PAGINATION
+    # ---------------------------------------------------------
+
+    async def search(self, params: ProductSearchQuery, page: int = 1, full_text: bool = False):
+        stmt = select(Product)
+        conditions = [Product.is_deleted == False]
+
+        if params.is_active is not None:
+            conditions.append(Product.is_active == params.is_active)
+
+        if params.full_text:
+            text_parts = []
+            if params.name:
+                text_parts.append(Product.name)
+            if params.sku:
+                text_parts.append(Product.sku)
+            if params.description:
+                text_parts.append(Product.description)
+
+            if text_parts:  # Only apply FTS if at least one field sent
+                vector = func.to_tsvector(
+                    "english",
+                    func.concat_ws(" ", *[func.coalesce(p, "") for p in text_parts])
+                )
+                tsquery_parts = " ".join([
+                    p for p in [params.name, params.sku, params.description]
+                    if p is not None
+                ])
+                tsquery = func.websearch_to_tsquery("english", tsquery_parts)
+
+                conditions.append(vector.op("@@")(tsquery))
+
+        # LIKE SEARCH MODE (fallback)
+        else:
+            if params.name:
+                conditions.append(Product.name.ilike(f"%{params.name}%"))
+
+            if params.sku:
+                conditions.append(Product.sku.ilike(f"%{params.sku}%"))
+
+            if params.description:
+                conditions.append(Product.description.ilike(f"%{params.description}%"))
+
+        # Apply conditions
+        if conditions:
+            stmt = stmt.where(and_(*conditions))
+
+        stmt = stmt.order_by(Product.name.asc())
+        return await self._paginate(stmt, page)
