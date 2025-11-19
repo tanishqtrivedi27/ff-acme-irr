@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field, ConfigDict, AfterValidator
-from typing import Optional, Annotated, List
 import uuid
+from typing import Optional, Annotated, List
+
+from pydantic import BaseModel, Field, ConfigDict, AfterValidator
 
 
 class ProductBase(BaseModel):

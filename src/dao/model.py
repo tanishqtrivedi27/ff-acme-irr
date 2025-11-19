@@ -1,8 +1,11 @@
+import uuid
+
 from sqlalchemy import Column, String, Text, Boolean, DateTime
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
-import uuid
+
 from src.core.session import Base
+
 
 class Product(Base):
     __tablename__ = "products"

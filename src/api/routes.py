@@ -1,13 +1,12 @@
+import uuid
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List, Optional
-import uuid
-
-from starlette.responses import JSONResponse
 from starlette.status import HTTP_204_NO_CONTENT, HTTP_201_CREATED
 
-from src.core.session import get_async_session
 from src.core.parser import parse_csv_chunk, validate_csv_structure
+from src.core.session import get_async_session
 from src.dao.repository import ProductRepository
 from src.dto.schemas import ProductCreate, ProductUpdate, ProductInDB, ProductSearchQuery, ProductListResponse
 
@@ -124,7 +123,7 @@ async def update_product(
     if not updated:
         raise HTTPException(
             status_code=400,
-            detail="Failed to update product. Possible SKU conflict."
+            detail="Failed to update product. Possible SKU conflict or No such product exists."
         )
     return updated
 

@@ -148,7 +148,7 @@ class ProductRepository:
         if params.is_active is not None:
             conditions.append(Product.is_active == params.is_active)
 
-        if params.full_text:
+        if full_text:
             text_parts = []
             if params.name:
                 text_parts.append(Product.name)
